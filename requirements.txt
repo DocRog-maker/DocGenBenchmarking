@@ -1,0 +1,5 @@
+--extra-index-url https://pypi.apryse.com
+apryse-sdk==12.2.1
+psutil==7.2.2
+qrcode==8.2
+pillow==11.0.0

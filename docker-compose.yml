@@ -1,0 +1,9 @@
+# docker compose run --rm docgen --test --processes 4
+services:
+  docgen:
+    build: .
+    image: docgen-benchmark
+    environment:
+      - APRYSE_LICENSE_KEY
+    volumes:
+      - ./output:/app/output
