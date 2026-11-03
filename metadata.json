@@ -1,0 +1,10 @@
+{
+  "name": "docgen-capybara-apryse",
+  "test_id": "docgen-capybara-apryse",
+  "description": "Generates 1000 PDFs based on a DOCX template and CSV data",
+  "input_file_source": "local",
+  "Dockerfile": "Dockerfile",
+  "test_iterations": 1,
+  "sdk_language": "python",
+  "input_files": [["./fixtures/Capybara_Profile_10_Fields_With_Monthly_History.docx", "./fixtures/capybara_monthly_history_12000.csv", "./fixtures/capybara_records_1000.csv"]]
+}

@@ -13,8 +13,8 @@ FROM python:3.11-slim
 # Override with --build-arg APRYSE_SDK_VERSION=<version>.
 ARG APRYSE_SDK_VERSION=12.2.1
 
-# The template uses Times New Roman (Microsoft core fonts) and Tahoma
-# (substituted by DejaVu Sans). fontconfig lets the SDK find them.
+# The template uses Aptos, which is not packaged for Linux, so the SDK
+# substitutes an installed font. fontconfig lets the SDK find them.
 RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources \
  && echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" | debconf-set-selections \
  && apt-get update \
@@ -28,8 +28,8 @@ RUN pip install --no-cache-dir "apryse-sdk==${APRYSE_SDK_VERSION}" psutil \
 
 WORKDIR /app
 
-COPY ["Template DOCX DPMPTSP Pariaman.docx", "permit_sample_data.csv", "generate_pdfs.py", "./"]
-COPY qrcodes/ qrcodes/
+COPY generate_pdfs.py ./
+COPY fixtures/ fixtures/
 
 RUN mkdir -p /app/output
 VOLUME /app/output

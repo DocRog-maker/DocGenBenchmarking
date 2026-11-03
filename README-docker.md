@@ -1,8 +1,9 @@
 # Running generate_pdfs.py in Docker
 
 The image is a Linux image, so it runs on Ubuntu and on Windows with Docker
-Desktop (Linux containers). It contains the template, CSV and QR codes, but
-no generated PDFs: output goes to a folder you mount at `/app/output`.
+Desktop (Linux containers). It contains the capybara profile template, the
+records and monthly history CSVs and the QR codes, but no generated PDFs:
+output goes to a folder you mount at `/app/output`.
 
 The Apryse licence key is passed at run time from the `APRYSE_LICENSE_KEY`
 environment variable; it is not baked into the image.
@@ -56,7 +57,7 @@ runs, write to storage inside Docker instead. 200 PDFs, 4 processes:
 | Container filesystem       | 50-61  |
 
 A named volume is the best default: it is fast, persists between runs, and
-holds all 10,000 PDFs (about 280 KB each, ~2.7 GB):
+holds all of the PDFs:
 
 ```
 docker run --rm -e APRYSE_LICENSE_KEY -v docgen-output:/app/output docgen-benchmark --test --processes 4 --no-disk-cache

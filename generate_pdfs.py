@@ -1,8 +1,11 @@
-"""Generate permit PDFs from the DOCX template using Apryse DocGen.
+"""Generate capybara profile PDFs from the DOCX template using Apryse DocGen.
 
-Each CSV row fills one copy of the template. Row N (1-based, excluding the
-header) is paired with qrcodes/SampleQRCode_NNNNN.png, which replaces the
-{{result_url_qrcode}} tag in the template as an image.
+Each row of the records CSV fills one copy of the template. The rows of the
+monthly history CSV with the same capybara_id are passed as the
+monthly_history array, which repeats the template's history table row.
+Row N (1-based, excluding the header) is paired with
+fixtures/qrcodes/SampleQRCode_NNNNN.png, which replaces the {{record_qrcode}}
+tag in the template as an image. All inputs default to the fixtures folder.
 
 Examples:
     python generate_pdfs.py                       # all records, 1 process
@@ -11,6 +14,10 @@ Examples:
     python generate_pdfs.py --start 501 --count 500 --processes 4
     python generate_pdfs.py --diagnostics         # CPU/thread/memory info only
     python generate_pdfs.py --test --no-disk-cache  # faster on Windows with antivirus
+    python generate_pdfs.py --count 200 --timings timings.csv  # per-record stage times
+
+Every run ends with a per-stage timing table (initialize, create template,
+fill, save, ...) so the slow parts can be seen.
 
 The licence key is read from --key, or the APRYSE_LICENSE_KEY environment
 variable.
@@ -24,6 +31,7 @@ import platform
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 
 from apryse_sdk import PDFNet, Convert, SDFDoc
 
@@ -33,15 +41,20 @@ except ImportError:
     psutil = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-QR_TAG = "result_url_qrcode"
+FIXTURES = os.path.join(HERE, "fixtures")
+QR_TAG = "record_qrcode"
+HISTORY_TAG = "monthly_history"
 TEST_LIMIT = 1000
 
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--template", default=os.path.join(HERE, "Template DOCX DPMPTSP Pariaman.docx"))
-    p.add_argument("--csv", default=os.path.join(HERE, "permit_sample_data.csv"))
-    p.add_argument("--qrcodes", default=os.path.join(HERE, "qrcodes"))
+    p.add_argument("--template",
+                   default=os.path.join(FIXTURES, "Capybara_Profile_10_Fields_With_Monthly_History.docx"))
+    p.add_argument("--csv", default=os.path.join(FIXTURES, "capybara_records_1000.csv"))
+    p.add_argument("--history", default=os.path.join(FIXTURES, "capybara_monthly_history_12000.csv"),
+                   help="monthly observations, joined to --csv on capybara_id")
+    p.add_argument("--qrcodes", default=os.path.join(FIXTURES, "qrcodes"))
     p.add_argument("--out", default=os.path.join(HERE, "output"))
     p.add_argument("--start", type=int, default=1, help="first record number (1-based)")
     p.add_argument("--count", type=int, default=None, help="number of records (default: all)")
@@ -55,6 +68,8 @@ def parse_args():
     p.add_argument("--no-disk-cache", action="store_true",
                    help="keep SDK working data in memory instead of temp files "
                         "(avoids antivirus scanning of temp files on Windows)")
+    p.add_argument("--timings", metavar="CSV",
+                   help="also write per-record stage timings (ms) to this CSV file")
     args = p.parse_args()
     if args.test:
         args.count = TEST_LIMIT if args.count is None else min(args.count, TEST_LIMIT)
@@ -164,12 +179,32 @@ def print_diagnostics(requested_procs):
     print("-" * 56)
 
 
+def read_csv(path):
+    # utf-8-sig: the CSVs start with a BOM, which would otherwise end up in the first column name.
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
+
+
 def load_jobs(args):
-    """Return a list of (record_number, row_dict) for the requested range."""
-    with open(args.csv, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+    """Return a list of (record_number, row_dict) for the requested range.
+
+    Each row_dict carries its capybara's monthly observations, oldest first,
+    under HISTORY_TAG.
+    """
+    rows = read_csv(args.csv)
+    history = {}
+    for obs in read_csv(args.history):
+        history.setdefault(obs["capybara_id"], []).append(obs)
+    for observations in history.values():
+        observations.sort(key=lambda o: o["observation_date"])
+
     end = len(rows) if args.count is None else min(len(rows), args.start - 1 + args.count)
-    return [(n, rows[n - 1]) for n in range(args.start, end + 1)]
+    jobs = []
+    for n in range(args.start, end + 1):
+        row = dict(rows[n - 1])
+        row[HISTORY_TAG] = history.get(row["capybara_id"], [])
+        jobs.append((n, row))
+    return jobs
 
 
 def qr_path(qr_dir, record_number):
@@ -177,41 +212,128 @@ def qr_path(qr_dir, record_number):
 
 
 def output_name(row, record_number):
-    # nomor_angka looks like "SIM-000001/2026"; make it filename-safe.
-    return row.get("nomor_angka", f"record-{record_number:05d}").replace("/", "_") + ".pdf"
+    return (row.get("capybara_id") or f"record-{record_number:05d}") + ".pdf"
+
+
+class StageTimer:
+    """Wall-clock durations per named stage, e.g. stages.time("save").
+
+    Durations are kept individually so the summary can show percentiles, and
+    the instance pickles back from worker processes for merging.
+    """
+
+    def __init__(self):
+        self.samples = {}  # stage name -> list of seconds, in insertion order
+
+    @contextmanager
+    def time(self, stage):
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.add(stage, time.perf_counter() - started)
+
+    def add(self, stage, seconds):
+        self.samples.setdefault(stage, []).append(seconds)
+
+    def merge(self, other):
+        for stage, values in other.samples.items():
+            self.samples.setdefault(stage, []).extend(values)
+
+
+def print_timings(stages, wall):
+    """Per-stage table. "% busy" is the share of all worker time in that stage."""
+    busy = sum(stages.samples.get("worker total", [])) or wall
+
+    def pct(values, q):
+        return values[min(len(values) - 1, int(q * len(values)))]
+
+    order = ["load CSVs", "initialize", "create template", "prepare data",
+             "fill template (first)", "fill template", "save", "close", "terminate"]
+    rows = []
+    for stage, values in sorted(stages.samples.items(),
+                                key=lambda kv: order.index(kv[0]) if kv[0] in order else len(order)):
+        if stage == "worker total":
+            continue
+        values = sorted(values)
+        total = sum(values)
+        rows.append((stage, len(values), total, total / len(values), pct(values, 0.5),
+                     pct(values, 0.95), values[-1], total / busy * 100))
+
+    width = max(len(r[0]) for r in rows)
+    print("--- Timings " + "-" * 44)
+    print(f"{'stage':<{width}} {'count':>6} {'total s':>8} {'mean ms':>8} {'p50 ms':>8} "
+          f"{'p95 ms':>8} {'max ms':>8} {'% busy':>7}")
+    for stage, n, total, mean, p50, p95, high, share in rows:
+        print(f"{stage:<{width}} {n:>6} {total:>8.2f} {mean * 1000:>8.1f} {p50 * 1000:>8.1f} "
+              f"{p95 * 1000:>8.1f} {high * 1000:>8.1f} {share:>6.1f}%")
+    workers = stages.samples.get("worker total", [])
+    if workers:
+        # Time not spent inside any worker: process start-up, imports, result pickling.
+        print(f"Worker time {sum(workers):.2f}s across {len(workers)} process(es); "
+              f"wall {wall:.2f}s; slowest worker {max(workers):.2f}s")
+    print("-" * 56)
 
 
 def run_batch(jobs, args):
-    """Fill the template for each job. Runs in its own process when parallel."""
-    PDFNet.Initialize(args.key)
-    print(PDFNet.GetVersionString())
-    if args.no_disk_cache:
-        PDFNet.SetDefaultDiskCachingEnabled(False)
-    template = Convert.CreateOfficeTemplate(args.template, None)
+    """Fill the template for each job. Runs in its own process when parallel.
 
-    done, errors = 0, []
-    totalFill= 0
+    Returns (done, errors, stages, per_record) where per_record holds one
+    (record_number, pid, {stage: seconds}) entry per document.
+    """
+    stages = StageTimer()
+    worker_started = time.perf_counter()
+    with stages.time("initialize"):
+        PDFNet.Initialize(args.key)
+        if args.no_disk_cache:
+            PDFNet.SetDefaultDiskCachingEnabled(False)
+    print(PDFNet.GetVersionString())
+    with stages.time("create template"):
+        template = Convert.CreateOfficeTemplate(args.template, None)
+
+    done, errors, per_record = 0, [], []
     for record_number, row in jobs:
+        doc = StageTimer()
         try:
-            qr = qr_path(args.qrcodes, record_number)
-            if not os.path.isfile(qr):
-                raise FileNotFoundError(qr)
-            data = dict(row)
-            data[QR_TAG] = {"image_url": qr, "width": args.qr_size, "height": args.qr_size}
-            startedFill = time.perf_counter()
-            pdf = template.FillTemplateJson(json.dumps(data))
-            endedFill = time.perf_counter()
-            elapsedFill = endedFill-startedFill
-            totalFill+=elapsedFill
-         
-            pdf.Save(os.path.join(args.out, output_name(row, record_number)), SDFDoc.e_linearized)
-            pdf.Close()
+            with doc.time("prepare data"):
+                qr = qr_path(args.qrcodes, record_number)
+                if not os.path.isfile(qr):
+                    raise FileNotFoundError(qr)
+                data = dict(row)
+                data[QR_TAG] = {"image_url": qr, "width": args.qr_size, "height": args.qr_size}
+                payload = json.dumps(data)
+            # The first fill in each process includes one-off warm-up (fonts, layout
+            # engine), so it is reported separately rather than skewing the averages.
+            with doc.time("fill template (first)" if done == 0 else "fill template"):
+                pdf = template.FillTemplateJson(payload)
+            with doc.time("save"):
+                pdf.Save(os.path.join(args.out, output_name(row, record_number)), SDFDoc.e_linearized)
+            with doc.time("close"):
+                pdf.Close()
             done += 1
         except Exception as e:  # keep going; report failures at the end
             errors.append(f"record {record_number}: {e}")
-    print(totalFill)
-    PDFNet.Terminate()
-    return done, errors
+        stages.merge(doc)
+        per_record.append((record_number, os.getpid(),
+                           {stage: values[0] for stage, values in doc.samples.items()}))
+
+    with stages.time("terminate"):
+        PDFNet.Terminate()
+    stages.add("worker total", time.perf_counter() - worker_started)
+    return done, errors, stages, per_record
+
+
+def write_timings_csv(path, per_record):
+    columns = ["prepare data", "fill template", "save", "close"]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["record", "pid", "first_in_process"] + [c.replace(" ", "_") + "_ms" for c in columns])
+        for record_number, pid, timings in sorted(per_record):
+            first = "fill template (first)" in timings
+            fill = timings.get("fill template (first)", timings.get("fill template"))
+            values = [fill if c == "fill template" else timings.get(c) for c in columns]
+            w.writerow([record_number, pid, int(first)]
+                       + ["" if v is None else f"{v * 1000:.2f}" for v in values])
 
 
 def main():
@@ -222,7 +344,9 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
 
-    jobs = load_jobs(args)
+    stages = StageTimer()
+    with stages.time("load CSVs"):
+        jobs = load_jobs(args)
     if not jobs:
         sys.exit("No records in the requested range.")
 
@@ -245,6 +369,13 @@ def main():
     errors = [e for r in results for e in r[1]]
     for e in errors:
         print("ERROR", e, file=sys.stderr)
+
+    for r in results:
+        stages.merge(r[2])
+    print_timings(stages, elapsed)
+    if args.timings:
+        write_timings_csv(args.timings, [rec for r in results for rec in r[3]])
+        print(f"Per-record timings written to {args.timings}")
 
     print(f"Done: {done:,} PDFs, {len(errors)} errors in {elapsed:.2f}s "
           f"({elapsed / max(done, 1) * 1000:.1f} ms/PDF, {done / elapsed:.1f} PDFs/s)")
