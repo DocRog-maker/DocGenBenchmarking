@@ -1,5 +1,5 @@
-# Linux image for generate_pdfs.py. Runs on Ubuntu and on Windows (Docker
-# Desktop with Linux containers).
+# Linux image for generate_pdfs.py. Runs on Ubuntu,
+# in WSL, and on Windows (Docker Desktop with Linux containers).
 #
 #   docker build -t docgen-benchmark .
 #   docker run --rm -e APRYSE_LICENSE_KEY -v "<host dir>:/app/output" docgen-benchmark --test
@@ -13,8 +13,8 @@ FROM python:3.11-slim
 # Override with --build-arg APRYSE_SDK_VERSION=<version>.
 ARG APRYSE_SDK_VERSION=12.2.1
 
-# The template uses Aptos, which is not packaged for Linux, so the SDK
-# substitutes an installed font. fontconfig lets the SDK find them.
+# The capybara template uses Aptos, which is not packaged for Linux, so the SDK
+# substitutes an installed font. fontconfig lets the SDK find the installed fonts.
 RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources \
  && echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" | debconf-set-selections \
  && apt-get update \

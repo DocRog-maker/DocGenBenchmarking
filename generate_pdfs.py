@@ -15,6 +15,7 @@ Examples:
     python generate_pdfs.py --diagnostics         # CPU/thread/memory info only
     python generate_pdfs.py --test --no-disk-cache  # faster on Windows with antivirus
     python generate_pdfs.py --count 200 --timings timings.csv  # per-record stage times
+    python generate_pdfs.py --test --save-options linearized remove-unused  # save flags
 
 Every run ends with a per-stage timing table (initialize, create template,
 fill, save, ...) so the slow parts can be seen.
@@ -45,6 +46,15 @@ FIXTURES = os.path.join(HERE, "fixtures")
 QR_TAG = "record_qrcode"
 HISTORY_TAG = "monthly_history"
 TEST_LIMIT = 1000
+# --save-options names -> SDFDoc.SaveOptions flags, OR-ed together for pdf.Save().
+SAVE_OPTIONS = {
+    "incremental": SDFDoc.e_incremental,
+    "remove-unused": SDFDoc.e_remove_unused,
+    "hex-strings": SDFDoc.e_hex_strings,
+    "omit-xref": SDFDoc.e_omit_xref,
+    "linearized": SDFDoc.e_linearized,
+    "compatibility": SDFDoc.e_compatibility,
+}
 
 
 def parse_args():
@@ -70,7 +80,15 @@ def parse_args():
                         "(avoids antivirus scanning of temp files on Windows)")
     p.add_argument("--timings", metavar="CSV",
                    help="also write per-record stage timings (ms) to this CSV file")
+    p.add_argument("--save-options", nargs="+", metavar="OPTION", default=["incremental"],
+                   choices=sorted(SAVE_OPTIONS) + ["none"],
+                   help="SDFDoc save flags, combined: " + ", ".join(sorted(SAVE_OPTIONS))
+                        + ", or none (default: incremental)")
     args = p.parse_args()
+    args.save_flags = 0
+    for name in args.save_options:
+        if name != "none":
+            args.save_flags |= SAVE_OPTIONS[name]
     if args.test:
         args.count = TEST_LIMIT if args.count is None else min(args.count, TEST_LIMIT)
     return args
@@ -248,7 +266,7 @@ def print_timings(stages, wall):
     def pct(values, q):
         return values[min(len(values) - 1, int(q * len(values)))]
 
-    order = ["load CSVs", "initialize", "create template", "prepare data",
+    order = ["load CSVs", "load JSON", "initialize", "create template", "prepare data",
              "fill template (first)", "fill template", "save", "close", "terminate"]
     rows = []
     for stage, values in sorted(stages.samples.items(),
@@ -307,7 +325,7 @@ def run_batch(jobs, args):
             with doc.time("fill template (first)" if done == 0 else "fill template"):
                 pdf = template.FillTemplateJson(payload)
             with doc.time("save"):
-                pdf.Save(os.path.join(args.out, output_name(row, record_number)), SDFDoc.e_linearized)
+                pdf.Save(os.path.join(args.out, output_name(row, record_number)), args.save_flags)
             with doc.time("close"):
                 pdf.Close()
             done += 1
@@ -353,7 +371,8 @@ def main():
     procs = max(1, min(args.processes, len(jobs)))
     print_diagnostics(procs)
     print(f"Generating {len(jobs):,} PDFs (records {jobs[0][0]}-{jobs[-1][0]}) "
-          f"with {procs} process(es), disk cache {'off' if args.no_disk_cache else 'on'} "
+          f"with {procs} process(es), disk cache {'off' if args.no_disk_cache else 'on'}, "
+          f"save options {'+'.join(args.save_options)} "
           f"-> {args.out}")
 
     started = time.perf_counter()

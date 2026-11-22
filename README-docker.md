@@ -1,8 +1,8 @@
-# Running generate_pdfs.py in Docker
+# Running the benchmarks in Docker
 
-The image is a Linux image, so it runs on Ubuntu and on Windows with Docker
-Desktop (Linux containers). It contains the capybara profile template, the
-records and monthly history CSVs and the QR codes, but no generated PDFs:
+The image is a Linux image, so it runs on Ubuntu, in WSL, and on Windows with
+Docker Desktop (Linux containers). It contains the capybara profile template,
+the records and monthly history CSVs and the QR codes, but no generated PDFs:
 output goes to a folder you mount at `/app/output`.
 
 The Apryse licence key is passed at run time from the `APRYSE_LICENSE_KEY`
@@ -25,11 +25,6 @@ docker build --build-arg APRYSE_SDK_VERSION=12.2.0 -t docgen-benchmark .
 Any `generate_pdfs.py` option can be appended (`--test`, `--count`, `--start`,
 `--processes`, `--qr-size`, `--diagnostics`, `--no-disk-cache`).
 
-Ubuntu (bash):
-
-```
-docker run --rm -e APRYSE_LICENSE_KEY --user "$(id -u):$(id -g)" -v "$PWD/output:/app/output" docgen-benchmark --test --processes 4
-```
 
 Windows (PowerShell):
 
@@ -42,6 +37,15 @@ Or, on either, with Compose:
 ```
 docker compose run --rm docgen --test --processes 4
 ```
+
+
+To use the key already set in Windows instead of exporting it in WSL, run
+`setx WSLENV APRYSE_LICENSE_KEY/u` once in Windows and open a new WSL terminal.
+
+The WSL VM gets half of the Windows memory by default. Each process holds a
+300-page PDF while it works, so check `Memory total / available` in the
+diagnostics before using many processes; raise it with `memory=` in
+`%UserProfile%\.wslconfig` if needed.
 
 ## Faster output on Windows
 
@@ -87,8 +91,3 @@ a `--cpus` or `--memory` limit gives the container:
 ```
 docker run --rm --cpus 2 --memory 2g docgen-benchmark --diagnostics
 ```
-
-Docker Desktop on Windows runs containers in a VM, so the CPUs and memory
-reported inside the container are what the VM has been given, not the whole
-Windows machine. With the WSL 2 backend that is set in `%UserProfile%\.wslconfig`;
-with Hyper-V, in Docker Desktop > Settings > Resources.
